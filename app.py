@@ -486,7 +486,7 @@ def page_about():
     for col, title, text in [
         (a, "Cara kerja", "Model memakai transfer learning CNN. Setiap foto diperiksa dari empat arah, lalu hasilnya dirata-rata."),
         (b, "Batasannya", "Hanya mengenal lima motif. Foto di luar kelima motif itu, bahkan yang bukan batik, tetap akan diberi salah satu label."),
-        (c, "Proyek", "Tugas besar Pengolahan Citra. Dataset berisi 102 foto kain dan pakaian batik."),
+        (c, "Proyek", "Tugas besar Pengolahan Citra. Dataset berisi 300 foto kain dan pakaian batik."),
     ]:
         with col:
             html(f'<h2 class="sec">{title}</h2><p style="line-height:1.7">{text}</p>')
