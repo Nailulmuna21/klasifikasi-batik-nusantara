@@ -72,11 +72,11 @@ BATIK_INFO = {
 # Hasil validasi dari confusion matrix di output/confusion_matrix.png
 # (kelas, total foto, foto validasi, ditebak benar). Perbarui jika model dilatih ulang.
 EVALUASI = [
-    ("Burung", 35, 7, 6),
-    ("Abstrak", 18, 4, 3),
-    ("Flora", 31, 6, 4),
-    ("Geometris", 9, 2, 1),
-    ("Parang", 9, 2, 1),
+    ("Burung", 60, 12, 12),
+    ("Abstrak", 60, 12, 12),
+    ("Flora", 60, 12, 11),
+    ("Geometris", 60, 12, 12),
+    ("Parang", 60, 12, 12),
 ]
 BATAS_RAGU = 60.0  # di bawah nilai ini hasil ditandai "Belum yakin"
 
