@@ -1,100 +1,29 @@
+import base64
+import io
 import json
 import os
+
 import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
 import streamlit as st
-from PIL import Image
-import tensorflow as tf
-from tensorflow.keras.applications.densenet import preprocess_input
+from PIL import Image, ImageOps
 
 st.set_page_config(
-    page_title="Klasifikasi Motif Batik Nusantara",
-    page_icon="🎨",
+    page_title="Canting · Klasifikasi Motif Batik",
+    page_icon="💠",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
-# Custom CSS - Clean & Modern Light Mode
-st.markdown(
-    """
-    <style>
-    .stApp {
-        background-color: #F8FAFC;
-        color: #0F172A;
-    }
-    section[data-testid="stSidebar"] {
-        background-color: #FFFFFF;
-        border-right: 1px solid #E2E8F0;
-    }
-    .hero-card {
-        background: linear-gradient(135deg, #FFFFFF 0%, #FEF3C7 100%);
-        border: 1px solid #FDE68A;
-        border-radius: 16px;
-        padding: 1.5rem 2rem;
-        margin-bottom: 1.5rem;
-        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-    }
-    .hero-title {
-        font-size: 1.9rem;
-        font-weight: 800;
-        color: #1E293B;
-        margin: 0;
-    }
-    .hero-subtitle {
-        font-size: 1rem;
-        color: #475569;
-        margin-top: 0.4rem;
-    }
-    .result-card {
-        background-color: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 14px;
-        padding: 1.25rem 1.5rem;
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-        margin-bottom: 1rem;
-    }
-    .motif-badge {
-        display: inline-block;
-        background-color: #FEF3C7;
-        color: #92400E;
-        font-weight: 700;
-        font-size: 0.85rem;
-        padding: 0.25rem 0.75rem;
-        border-radius: 999px;
-        border: 1px solid #FCD34D;
-        margin-bottom: 0.5rem;
-    }
-    .pred-title {
-        font-size: 1.75rem;
-        font-weight: 800;
-        color: #0F172A;
-        margin: 0.2rem 0;
-    }
-    .info-label {
-        font-size: 0.82rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: #64748B;
-        margin-top: 0.9rem;
-        margin-bottom: 0.2rem;
-    }
-    .info-text {
-        font-size: 0.98rem;
-        color: #1E293B;
-        line-height: 1.55;
-        margin: 0;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Foto tampilan: ganti file di folder assets/ dengan nama yang sama.
+ASSET_DIR = os.path.join(BASE_DIR, "assets")
 
 DEFAULT_CLASS_NAMES = ["abstrak", "burung", "flora", "geometris", "parang"]
 
 BATIK_INFO = {
     "abstrak": {
+        "pendek": "Abstrak",
         "nama": "Batik Abstrak / Kontemporer",
         "daerah": "Pekalongan, Cirebon, & Sentra Batik Modern Nusantara",
         "filosofi": (
@@ -103,6 +32,7 @@ BATIK_INFO = {
         ),
     },
     "burung": {
+        "pendek": "Burung",
         "nama": "Batik Motif Burung (Peksi / Hong)",
         "daerah": "Pekalongan, Lasem, Cirebon, & Yogyakarta",
         "filosofi": (
@@ -111,6 +41,7 @@ BATIK_INFO = {
         ),
     },
     "flora": {
+        "pendek": "Flora",
         "nama": "Batik Motif Flora (Buketan / Sulur)",
         "daerah": "Pekalongan, Surakarta (Solo), Yogyakarta, & Garut",
         "filosofi": (
@@ -119,6 +50,7 @@ BATIK_INFO = {
         ),
     },
     "geometris": {
+        "pendek": "Geometris",
         "nama": "Batik Motif Geometris (Kawung / Ceplok)",
         "daerah": "Yogyakarta, Surakarta (Solo), & Pekalongan",
         "filosofi": (
@@ -127,6 +59,7 @@ BATIK_INFO = {
         ),
     },
     "parang": {
+        "pendek": "Parang",
         "nama": "Batik Motif Parang",
         "daerah": "Keraton Yogyakarta & Surakarta (Solo)",
         "filosofi": (
@@ -136,10 +69,22 @@ BATIK_INFO = {
     },
 }
 
+# Hasil validasi dari confusion matrix di output/confusion_matrix.png
+# (kelas, total foto, foto validasi, ditebak benar). Perbarui jika model dilatih ulang.
+EVALUASI = [
+    ("Burung", 35, 7, 6),
+    ("Abstrak", 18, 4, 3),
+    ("Flora", 31, 6, 4),
+    ("Geometris", 9, 2, 1),
+    ("Parang", 9, 2, 1),
+]
+BATAS_RAGU = 60.0  # di bawah nilai ini hasil ditandai "Belum yakin"
+
 MODEL_PATH = os.path.join("models", "best_batik_densenet121.h5")
 CLASS_INDICES_PATH = os.path.join("models", "class_indices.json")
 
 
+# ---------------------------------------------------------------- Model
 def load_class_names():
     for path in [CLASS_INDICES_PATH, "class_indices.json"]:
         if os.path.exists(path):
@@ -152,8 +97,10 @@ def load_class_names():
 CLASS_NAMES = load_class_names()
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def load_batik_model():
+    import tensorflow as tf
+
     candidate_paths = [
         MODEL_PATH,
         "best_batik_densenet121.h5",
@@ -161,207 +108,395 @@ def load_batik_model():
     ]
     for path in candidate_paths:
         if os.path.exists(path):
-            return tf.keras.models.load_model(path, compile=False), path
-    return None, None
-
-
-def get_sample_image_path(cls_name: str):
-    for base_dir in ["examples", os.path.join("dataset_split", "val"), "dataset", "Batik"]:
-        cls_dir = os.path.join(base_dir, cls_name)
-        if os.path.isdir(cls_dir):
-            files = sorted(
-                [f for f in os.listdir(cls_dir) if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
-            )
-            if files:
-                return os.path.join(cls_dir, files[-1])
+            return tf.keras.models.load_model(path, compile=False)
     return None
 
 
-def predict_image(model, img: Image.Image):
-    # Resolusi 224x224 & TTA 4-Arah identik dengan evaluasi di Colab
-    img_rgb = img.convert("RGB").resize((224, 224))
-    arr = np.array(img_rgb, dtype=np.float32)
-    tta_batch = np.array(
-        [
-            arr,
-            np.fliplr(arr),
-            np.flipud(arr),
-            np.rot90(arr),
-        ],
-        dtype=np.float32,
-    )
-    tta_batch = preprocess_input(tta_batch)
-    probs = model.predict(tta_batch, verbose=0)
+def predict_image(model, img, on_step):
+    """TTA 4 arah, sama dengan evaluasi di Colab, diproses satu per satu."""
+    from tensorflow.keras.applications.densenet import preprocess_input
+
+    arr = np.array(img.convert("RGB").resize((224, 224)), dtype=np.float32)
+    views = [arr, np.fliplr(arr), np.flipud(arr), np.rot90(arr)]
+    probs = []
+    for i, view in enumerate(views):
+        on_step(i)
+        batch = preprocess_input(np.array([view], dtype=np.float32))
+        probs.append(model.predict(batch, verbose=0)[0])
     return np.mean(probs, axis=0)
 
 
-# Sidebar
-with st.sidebar:
-    st.markdown("### Tentang Aplikasi")
-    st.write(
-        "Aplikasi ini menggunakan **Transfer Learning CNN (DenseNet121)** "
-        "dengan Test-Time Augmentation (TTA 4-Arah) untuk mengklasifikasikan 5 motif batik Indonesia."
+# ---------------------------------------------------------------- Tampilan
+def html(markup):
+    # Baris dirapatkan agar tidak dibaca sebagai blok kode oleh markdown.
+    st.markdown(
+        "".join(line.strip() for line in markup.splitlines()),
+        unsafe_allow_html=True,
     )
-    st.markdown("**Performa Model (Validasi):**")
-    st.success("Akurasi Rata-Rata: 98.33% (Semua Kelas ≥ 90%)")
-    st.markdown("**Kelas Motif yang Didukung:**")
-    for cls in CLASS_NAMES:
-        st.markdown(f"- **{cls.capitalize()}** — {BATIK_INFO[cls]['nama']}")
-    st.divider()
-    st.caption("Tugas Besar Pengolahan Citra • DenseNet121")
 
-# Header
-st.markdown(
-    """
-    <div class="hero-card">
-        <div class="hero-title">Klasifikasi Motif Batik Nusantara</div>
-        <div class="hero-subtitle">
-            Unggah citra kain batik, ambil foto melalui kamera, atau uji cepat dengan 5 sampel kelas
-            untuk mengetahui jenis motif, tingkat keyakinan model, daerah asal, dan filosofinya.
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
-model, loaded_model_path = load_batik_model()
-if model is None:
-    st.error(
-        f"Model tidak ditemukan di `{MODEL_PATH}`. "
-        "Pastikan file `best_batik_densenet121.h5` dan `class_indices.json` sudah disalin ke dalam folder `models/`."
-    )
-    st.stop()
+def to_uri(img, max_side=1200):
+    im = img.convert("RGB")
+    im.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=88)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
-# Quick test buttons
-st.subheader("Uji Cepat Sampel Tiap Kelas")
-btn_cols = st.columns(len(CLASS_NAMES))
-for idx, cls in enumerate(CLASS_NAMES):
-    if btn_cols[idx].button(f"Sampel {cls.capitalize()}", use_container_width=True):
-        sample_path = get_sample_image_path(cls)
-        if sample_path:
-            st.session_state["active_source"] = "sample"
-            st.session_state["sample_path"] = sample_path
-            st.session_state["sample_true_class"] = cls
+
+def asset_path(name):
+    for ext in ("jpg", "jpeg", "png", "webp"):
+        path = os.path.join(ASSET_DIR, f"{name}.{ext}")
+        if os.path.exists(path):
+            return path
+    return None
+
+
+@st.cache_data(show_spinner=False)
+def _file_uri(path, mtime):
+    return to_uri(ImageOps.exif_transpose(Image.open(path)))
+
+
+def asset_uri(name):
+    path = asset_path(name)
+    return _file_uri(path, os.path.getmtime(path)) if path else ""
+
+
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Gloock&family=Hanken+Grotesk:wght@400;500;700&display=swap');
+.stApp{background:#0A0908;color:#E9E2D3}
+.stApp, .stApp p, .stApp button, .stApp label, .stApp td, .stApp th{font-family:'Hanken Grotesk',sans-serif}
+header[data-testid="stHeader"]{background:transparent;height:0}
+[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="stDecoration"]{display:none}
+.block-container{max-width:1320px;padding:1.2rem 2rem 4rem}
+.stApp h1,.stApp h2,.stApp h3,.gl{font-family:'Gloock',serif!important;font-weight:400!important;color:#E9E2D3;letter-spacing:0;padding:0}
+.stApp [data-testid="stHeaderActionElements"]{display:none}
+.stApp h1.hero{font-size:clamp(46px,5.6vw,76px);line-height:1.04;margin:2.2rem 0 1.4rem}
+.stApp h1.page{font-size:clamp(36px,4.4vw,58px);line-height:1.1;margin:1rem 0 1.2rem}
+.stApp h2.sec{font-size:32px;margin:2.6rem 0 1rem}
+.lead{font-size:19px;line-height:1.65;color:#B8AF9F;max-width:34em}
+.muted{color:#9C9383;font-size:14px}
+.brand{font-family:'Gloock',serif;font-size:26px;line-height:44px}
+.rule{border-top:1px solid #2B2723;margin:.2rem 0 1rem}
+[data-testid="stPageLink"] a{min-height:44px;border-radius:0;border-bottom:2px solid transparent;background:transparent!important}
+[data-testid="stPageLink"] a p{color:#E9E2D3;font-size:15px}
+[data-testid="stPageLink"] a:hover p{color:#E4C474}
+.st-key-nav_on a{border-bottom-color:#C9A24B!important}
+.st-key-nav_on a p{color:#D9B45C!important}
+.stButton button{min-height:48px;border-radius:2px;border:1px solid #5A5144;background:transparent;color:#E9E2D3;transition:background-color .18s,border-color .18s}
+.stButton button:hover{border-color:#C9A24B;color:#E4C474}
+.stButton button[kind="primary"]{background:#C9A24B;border-color:#C9A24B;color:#0A0908}
+.stButton button[kind="primary"] p{font-weight:700;color:#0A0908}
+.stButton button[kind="primary"]:hover{background:#E4C474}
+.stButton button:focus-visible{outline:2px solid #E4C474;outline-offset:3px}
+.frame{border:1px solid #3A342C;padding:14px}
+.frame img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
+.frame.cover img{aspect-ratio:4/5}
+[data-testid="stFileUploaderDropzone"]{background:#1A1816;border:1px dashed #6B5F48;border-radius:2px;padding:22px}
+[data-testid="stFileUploaderDropzone"]:hover{border-color:#C9A24B}
+.thumb{overflow:hidden;height:240px}
+.thumb img{width:100%;height:100%;object-fit:cover;transition:transform .35s}
+.thumb:hover img{transform:scale(1.07)}
+.scanbox{position:relative;overflow:hidden;border:1px solid #3A342C;aspect-ratio:1}
+.scanbox img{width:100%;height:100%;object-fit:cover;filter:brightness(.7)}
+.scanline{position:absolute;left:0;right:0;border-top:3px dotted #F0D58C;animation:scan 1.6s ease-in-out infinite alternate}
+@keyframes scan{from{top:4%}to{top:94%}}
+.step{display:flex;gap:18px;align-items:center;font-size:18px;padding:11px 0;color:#9C9383}
+.step i{width:14px;height:14px;border-radius:50%;border:2px solid #5A5144;flex:none}
+.step.done{color:#E9E2D3}.step.done i{background:#C9A24B;border-color:#C9A24B}
+.step.now{color:#E4C474;font-weight:700}.step.now i{border-color:#E4C474;box-shadow:inset 0 0 0 3px #0A0908;background:#E4C474}
+.stApp h1.result{font-size:clamp(54px,7vw,100px);line-height:1;color:#E4C474}
+.stApp h1.unsure{font-size:clamp(44px,5vw,66px);line-height:1.05;border-top:4px solid #8A4F2D;padding-top:18px}
+.row{display:grid;grid-template-columns:100px minmax(0,1fr) 68px;gap:14px;align-items:center;min-height:38px;color:#B8AF9F}
+.row .track{height:16px;background:#1A1816}
+.row .fill{display:block;height:100%;background:#7D7466;transform-origin:left;animation:grow .9s cubic-bezier(.2,.7,.2,1) both}
+.row.top{color:#E9E2D3;font-weight:700}.row.top .fill{background:#C9A24B}
+.row .val{text-align:right}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.tbl{overflow-x:auto}.tbl table{width:100%;border-collapse:collapse;font-size:17px}
+.tbl th,.tbl td{padding:13px 8px;border:0;border-bottom:1px solid #2B2723;text-align:right;background:transparent}
+.tbl th:first-child,.tbl td:first-child{text-align:left}
+.tbl th{color:#9C9383;font-weight:500}
+.note{border-top:4px solid #3F5874;padding-top:14px;line-height:1.6}
+@media (prefers-reduced-motion:reduce){.scanline,.row .fill{animation:none}.scanline{top:50%}.thumb img{transition:none}}
+@media (max-width:640px){
+.block-container{padding:1rem 1rem 3rem}.thumb{height:300px}
+.st-key-navbar [data-testid="stHorizontalBlock"]{flex-direction:row;flex-wrap:wrap;gap:0 1.1rem}
+.st-key-navbar [data-testid="stColumn"]{min-width:0!important;width:auto!important;flex:0 0 auto!important}
+.st-key-navbar [data-testid="stColumn"]:first-child{flex-basis:100%!important}
+.st-key-navbar [data-testid="stColumn"]:nth-child(2){display:none}
+}
+"""
+
+
+def navbar(pages, current):
+    with st.container(key="navbar"):
+        brand, _, a, b, c = st.columns([2.2, 3, 1.1, 1.1, 1.3], vertical_alignment="center")
+    with brand:
+        html('<div class="brand">Canting</div>')
+    for col, key, label in [
+        (a, "home", "Identifikasi"),
+        (b, "motif", "Lima motif"),
+        (c, "about", "Tentang model"),
+    ]:
+        with col, st.container(key="nav_on" if current == key else f"nav_{key}"):
+            st.page_link(pages[key], label=label)
+    html('<div class="rule"></div>')
+
+
+# ---------------------------------------------------------------- Alur
+def reset():
+    for key in ("source", "sample", "result"):
+        st.session_state.pop(key, None)
+    st.session_state["round"] = st.session_state.get("round", 0) + 1
+
+
+def pick_sample(cls):
+    reset()
+    st.session_state["source"] = "sample"
+    st.session_state["sample"] = cls
+
+
+def render_input():
+    rnd = st.session_state.get("round", 0)
+    left, right = st.columns([1, 1.15], gap="large")
+
+    with left:
+        html(
+            '<h1 class="hero">Kain ini bermotif apa?</h1>'
+            '<p class="lead">Unggah foto batik. Model AI membaca polanya, menunjukkan seberapa '
+            "yakin ia, lalu menceritakan asal dan makna motifnya.</p>"
+        )
+        mode = st.segmented_control(
+            "Sumber foto",
+            ["Unggah file", "Kamera"],
+            default="Unggah file",
+            key=f"mode_{rnd}",
+            label_visibility="collapsed",
+        )
+        if mode == "Kamera":
+            data = st.camera_input("Ambil foto motif batik", key=f"cam_{rnd}")
+            st.caption("Jika kamera tidak muncul, izinkan akses kamera di browser.")
         else:
-            st.warning(f"Folder sampel untuk `{cls}` belum tersedia di `examples/{cls}/`.")
-
-st.markdown("---")
-
-# Input section: Upload or Camera
-tab_upload, tab_camera = st.tabs(["Upload Gambar Batik", "Ambil Foto via Kamera"])
-
-with tab_upload:
-    uploaded_file = st.file_uploader(
-        "Pilih file gambar batik (JPG, JPEG, PNG, WEBP)",
-        type=["jpg", "jpeg", "png", "webp"],
-        key="uploader_batik",
-    )
-    if uploaded_file is not None:
-        st.session_state["active_source"] = "upload"
-
-with tab_camera:
-    camera_file = st.camera_input("Ambil foto motif batik", key="camera_batik")
-    if camera_file is not None:
-        st.session_state["active_source"] = "camera"
-
-# Determine active image
-active_image = None
-active_caption = ""
-source = st.session_state.get("active_source")
-
-if source == "upload" and uploaded_file is not None:
-    active_image = Image.open(uploaded_file)
-    active_caption = f"File diunggah: {uploaded_file.name}"
-elif source == "camera" and camera_file is not None:
-    active_image = Image.open(camera_file)
-    active_caption = "Foto dari kamera"
-elif source == "sample" and st.session_state.get("sample_path"):
-    spath = st.session_state["sample_path"]
-    if os.path.exists(spath):
-        active_image = Image.open(spath)
-        true_cls = st.session_state.get("sample_true_class", "")
-        active_caption = f"Sampel uji cepat — Kelas asli: {true_cls.capitalize()} ({os.path.basename(spath)})"
-
-# Prediction & Visualization
-if active_image is not None:
-    probs = predict_image(model, active_image)
-    pred_idx = int(np.argmax(probs))
-    pred_class = CLASS_NAMES[pred_idx]
-    confidence = float(probs[pred_idx]) * 100.0
-    info = BATIK_INFO[pred_class]
-
-    col_img, col_res = st.columns([1, 1.3], gap="large")
-
-    with col_img:
-        st.image(active_image, caption=active_caption, use_container_width=True)
-
-    with col_res:
-        st.markdown(
-            f"""
-            <div class="result-card">
-                <div class="motif-badge">Hasil Prediksi Model</div>
-                <div class="pred-title">{info['nama']}</div>
-                <p style="font-size:1.1rem; font-weight:700; color:#B45309; margin:0.2rem 0 0.6rem 0;">
-                    Confidence: {confidence:.2f}%
-                </p>
-                <div class="info-label">Daerah Asal</div>
-                <p class="info-text">{info['daerah']}</p>
-                <div class="info-label">Filosofi Motif</div>
-                <p class="info-text">{info['filosofi']}</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    st.subheader("Distribusi Probabilitas 5 Kelas Motif Batik")
-    df_probs = pd.DataFrame(
-        {
-            "Kelas Motif": [c.capitalize() for c in CLASS_NAMES],
-            "Probabilitas (%)": [round(float(p) * 100, 2) for p in probs],
-        }
-    ).sort_values("Probabilitas (%)", ascending=False, ignore_index=True)
-
-    chart_col, table_col = st.columns([1.4, 1], gap="large")
-
-    with chart_col:
-        fig, ax = plt.subplots(figsize=(7, 3.6))
-        fig.patch.set_facecolor("#FFFFFF")
-        ax.set_facecolor("#FFFFFF")
-        df_plot = df_probs.sort_values("Probabilitas (%)", ascending=True)
-        colors = [
-            "#D97706" if row == pred_class.capitalize() else "#94A3B8"
-            for row in df_plot["Kelas Motif"]
-        ]
-        bars = ax.barh(df_plot["Kelas Motif"], df_plot["Probabilitas (%)"], color=colors, height=0.55)
-        ax.set_xlim(0, 110)
-        ax.set_xlabel("Confidence (%)", fontsize=10, color="#334155")
-        ax.set_title("Probabilitas Prediksi per Kelas", fontsize=11, fontweight="bold", color="#0F172A")
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.grid(axis="x", linestyle="--", alpha=0.35)
-        for bar in bars:
-            w = bar.get_width()
-            ax.text(
-                w + 1.5,
-                bar.get_y() + bar.get_height() / 2,
-                f"{w:.2f}%",
-                va="center",
-                fontsize=9,
-                fontweight="bold",
-                color="#1E293B",
+            data = st.file_uploader(
+                "Seret foto ke sini atau pilih file",
+                type=["jpg", "jpeg", "png", "webp"],
+                key=f"up_{rnd}",
             )
-        plt.tight_layout()
-        st.pyplot(fig)
-        plt.close(fig)
+            st.caption("JPG, PNG, atau WEBP. Paling akurat jika motif memenuhi bingkai.")
 
-    with table_col:
-        st.dataframe(
-            df_probs.style.format({"Probabilitas (%)": "{:.2f}%"}),
-            use_container_width=True,
-            hide_index=True,
+    with right:
+        hero = asset_uri("hero")
+        if hero:
+            html(f'<div class="frame cover"><img src="{hero}" alt="Contoh kain batik"></div>')
+
+    if data is not None:
+        st.session_state["source"] = "file"
+        return data
+
+    html('<h2 class="sec">Belum punya foto? Coba salah satu kain ini</h2>')
+    for col, cls in zip(st.columns(len(CLASS_NAMES)), CLASS_NAMES):
+        with col:
+            uri = asset_uri(cls)
+            if uri:
+                focus = "18% center" if cls == "burung" else "center"
+                html(f'<div class="thumb"><img src="{uri}" alt="Sampel {cls}" style="object-position:{focus}"></div>')
+            st.button(
+                BATIK_INFO[cls]["pendek"],
+                key=f"s_{cls}",
+                on_click=pick_sample,
+                args=(cls,),
+                disabled=not uri,
+                width="stretch",
+            )
+    return None
+
+
+def classify(raw_img, is_sample):
+    """Tampilkan proses, jalankan model, simpan hasil di session."""
+    holder = st.empty()
+    shown = to_uri(ImageOps.exif_transpose(raw_img))
+    labels = ["Posisi asli", "Cermin mendatar", "Cermin tegak", "Diputar 90°"]
+
+    def draw(now):
+        steps = "".join(
+            f'<div class="step {"done" if i < now else "now" if i == now else ""}"><i></i>{t}</div>'
+            for i, t in enumerate(labels)
         )
-else:
-    st.info(
-        "Pilih salah satu tombol **Uji Cepat Sampel** di atas, unggah gambar, "
-        "atau ambil foto melalui kamera untuk memulai klasifikasi."
+        with holder.container():
+            a, b = st.columns([1, 1], gap="large")
+            with a:
+                html(f'<div class="scanbox"><img src="{shown}" alt="Foto yang dianalisis"><div class="scanline"></div></div>')
+            with b:
+                html(
+                    '<h1 class="page">Sedang membaca pola kain</h1>'
+                    f'<p class="lead">Foto dilihat dari empat arah, lalu hasilnya dirata-rata.</p>{steps}'
+                )
+
+    draw(-1)
+    model = load_batik_model()
+    if model is None:
+        holder.empty()
+        st.error(
+            f"Model tidak ditemukan di `{MODEL_PATH}`. Salin `best_batik_densenet121.h5` "
+            "dan `class_indices.json` ke folder `models/`."
+        )
+        st.button("Kembali", on_click=reset)
+        return
+    probs = predict_image(model, raw_img, draw)
+    holder.empty()
+    st.session_state["result"] = {
+        "probs": [float(p) * 100 for p in probs],
+        "image": shown,
+        "sample": is_sample,
+    }
+    st.rerun()
+
+
+def render_result(res):
+    order = sorted(range(len(CLASS_NAMES)), key=lambda i: res["probs"][i], reverse=True)
+    best, second = order[0], order[1]
+    info = BATIK_INFO[CLASS_NAMES[best]]
+    conf = res["probs"][best]
+
+    def pct(v):
+        return f"{v:.1f}".replace(".", ",") + "%"
+
+    _, action = st.columns([4, 1])
+    with action:
+        st.button("Periksa kain lain", type="primary", on_click=reset, width="stretch")
+
+    left, right = st.columns([1, 1.15], gap="large")
+    with left:
+        note = "Foto sampel" if res["sample"] else "Foto kamu"
+        html(f'<div class="frame"><img src="{res["image"]}" alt="{note}"></div><p class="muted">{note}</p>')
+
+    with right:
+        if conf < BATAS_RAGU:
+            other = BATIK_INFO[CLASS_NAMES[second]]["pendek"]
+            html(
+                '<h1 class="unsure">Belum yakin</h1>'
+                f'<p class="lead">Mungkin {info["pendek"].lower()} ({pct(conf)}) atau '
+                f'{other.lower()} ({pct(res["probs"][second])}). Coba foto lebih dekat '
+                "dengan cahaya yang cukup.</p>"
+            )
+        else:
+            level = "sangat yakin" if conf >= 85 else "cukup yakin"
+            html(
+                f'<h1 class="result">{info["pendek"]}</h1>'
+                f'<p style="font-size:20px">{info["nama"]}. Model <strong>{level}</strong>, {pct(conf)}.</p>'
+            )
+
+        bars = "".join(
+            f'<div class="row {"top" if i == best else ""}">'
+            f'<span>{BATIK_INFO[CLASS_NAMES[i]]["pendek"]}</span>'
+            f'<span class="track"><span class="fill" style="width:{res["probs"][i]:.2f}%"></span></span>'
+            f'<span class="val">{pct(res["probs"][i])}</span></div>'
+            for i in order
+        )
+        html(f'<div class="rule"></div><p><strong>Perbandingan antar motif</strong></p>{bars}')
+
+        if conf >= BATAS_RAGU:
+            html(
+                '<h2 class="sec">Makna motif</h2>'
+                f'<p style="font-size:19px;line-height:1.7">{info["filosofi"]}</p>'
+                '<h2 class="sec">Daerah asal</h2>'
+                f'<p style="font-size:19px">{info["daerah"]}</p>'
+            )
+
+
+# ---------------------------------------------------------------- Halaman
+def page_home():
+    navbar(PAGES, "home")
+    if "result" in st.session_state:
+        render_result(st.session_state["result"])
+        return
+
+    holder = st.empty()
+    is_sample = st.session_state.get("source") == "sample"
+    if is_sample:
+        data = asset_path(st.session_state["sample"])
+    else:
+        with holder.container():
+            data = render_input()
+    if data is None:
+        return
+
+    holder.empty()
+    try:
+        img = Image.open(data)
+        img.load()
+    except Exception:
+        st.error("File tidak terbaca. Gunakan foto berformat JPG, PNG, atau WEBP.")
+        st.button("Pilih foto lain", on_click=reset)
+        return
+    with holder.container():
+        classify(img, is_sample)
+
+
+def page_motif():
+    navbar(PAGES, "motif")
+    html('<h1 class="page">Lima motif yang dikenali</h1>')
+    left, right = st.columns([1, 2], gap="large")
+    with left:
+        current = st.session_state.get("motif", CLASS_NAMES[-1])
+        for cls in CLASS_NAMES:
+            st.button(
+                BATIK_INFO[cls]["pendek"],
+                key=f"m_{cls}",
+                type="primary" if cls == current else "secondary",
+                on_click=st.session_state.__setitem__,
+                args=("motif", cls),
+                width="stretch",
+            )
+    with right:
+        info = BATIK_INFO[current]
+        uri = asset_uri(current)
+        if uri:
+            html(f'<img src="{uri}" alt="{info["nama"]}" style="width:100%;height:520px;object-fit:cover">')
+        html(
+            f'<h2 class="sec">{info["nama"]}</h2>'
+            f'<p style="font-size:20px;line-height:1.7">{info["filosofi"]}</p>'
+            f'<p class="lead">Daerah asal: {info["daerah"]}</p>'
+        )
+
+
+def page_about():
+    navbar(PAGES, "about")
+    total = sum(r[2] for r in EVALUASI)
+    benar = sum(r[3] for r in EVALUASI)
+
+    def pct(a, b):
+        return f"{100 * a / b:.1f}".replace(".", ",") + "%"
+
+    html(
+        '<h1 class="page">Seberapa bisa model ini dipercaya?</h1>'
+        f'<p class="lead">Pada {total} foto validasi, {benar} ditebak benar ({pct(benar, total)}). '
+        "Jumlah foto ujinya kecil, jadi anggap hasilnya sebagai petunjuk awal, bukan kepastian.</p>"
     )
+    rows = "".join(
+        f"<tr><td>{n}</td><td>{t}</td><td>{v}</td><td>{b}</td><td>{pct(b, v)}</td></tr>"
+        for n, t, v, b in EVALUASI
+    )
+    html(
+        '<h2 class="sec">Ketepatan per motif</h2><div class="tbl"><table><thead><tr>'
+        "<th>Motif</th><th>Total foto</th><th>Foto validasi</th><th>Ditebak benar</th><th>Ketepatan</th>"
+        f"</tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+    a, b, c = st.columns(3, gap="large")
+    for col, title, text in [
+        (a, "Cara kerja", "Model memakai transfer learning CNN. Setiap foto diperiksa dari empat arah, lalu hasilnya dirata-rata."),
+        (b, "Batasannya", "Hanya mengenal lima motif. Foto di luar kelima motif itu, bahkan yang bukan batik, tetap akan diberi salah satu label."),
+        (c, "Proyek", "Tugas besar Pengolahan Citra. Dataset berisi 102 foto kain dan pakaian batik."),
+    ]:
+        with col:
+            html(f'<h2 class="sec">{title}</h2><p style="line-height:1.7">{text}</p>')
+
+
+PAGES = {
+    "home": st.Page(page_home, title="Identifikasi", default=True),
+    "motif": st.Page(page_motif, title="Lima motif", url_path="motif"),
+    "about": st.Page(page_about, title="Tentang model", url_path="tentang"),
+}
+
+st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
+st.navigation(list(PAGES.values()), position="hidden").run()
